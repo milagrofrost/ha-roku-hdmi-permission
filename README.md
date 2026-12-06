@@ -8,6 +8,21 @@ Parental control for the HDMI inputs on a Roku TV, using Home Assistant.
 - Optional Telegram message with approval buttons when someone switches a running TV to HDMI.
   Powering on straight into HDMI, or time running out, is silent.
 
+## Screenshot
+
+This is the dashboard from my own setup, which these blueprints were adapted from. The sample
+card further down is simpler: it has no TV details or input picker.
+
+![Basement TV dashboard with time left, TV status, input picker and grant buttons](dashboard.png)
+
+## How this was made
+
+I had AI (Claude Code) do this. It configured my Home Assistant by running commands against
+the Kubernetes pod it runs in: reading the existing config, editing the YAML, checking it and
+restarting Home Assistant. It then wrote these blueprints and this guide, published the
+repository, and used browser automation to take the screenshot above. The setup itself was
+not done by clicking through the browser.
+
 ## Requirements
 
 - Home Assistant 2025.11 or newer
