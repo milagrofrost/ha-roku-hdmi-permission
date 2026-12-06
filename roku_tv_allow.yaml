@@ -1,0 +1,105 @@
+blueprint:
+  name: "Roku TV: grant HDMI time"
+  description: >-
+    Starts an allowance timer, turns a Roku TV on and opens an HDMI input. Can also end
+    the allowance. Pair it with the "Roku TV: HDMI needs permission" automation blueprint.
+  domain: script
+  homeassistant:
+    min_version: "2025.11.0"
+  input:
+    tv_player:
+      name: Roku TV
+      selector:
+        entity:
+          filter:
+            integration: roku
+            domain: media_player
+    allowance_timer:
+      name: Allowance timer
+      description: A timer helper with "Restore" turned on. Use one per TV.
+      selector:
+        entity:
+          filter:
+            domain: timer
+    default_input:
+      name: HDMI input to open
+      default: tvinput.hdmi1
+      selector:
+        select:
+          options:
+            - label: HDMI 1
+              value: tvinput.hdmi1
+            - label: HDMI 2
+              value: tvinput.hdmi2
+            - label: HDMI 3
+              value: tvinput.hdmi3
+            - label: HDMI 4
+              value: tvinput.hdmi4
+
+fields:
+  minutes:
+    name: Minutes
+    default: 15
+    selector:
+      number:
+        min: 1
+        max: 720
+        unit_of_measurement: min
+  rest_of_day:
+    name: Rest of the day
+    default: false
+    selector:
+      boolean:
+  stop:
+    name: Stop now
+    default: false
+    selector:
+      boolean:
+
+mode: restart
+
+sequence:
+  - variables:
+      tv: !input tv_player
+      allowance: !input allowance_timer
+      hdmi: !input default_input
+  - if:
+      - condition: template
+        value_template: "{{ stop | default(false) }}"
+    then:
+      - action: timer.cancel
+        target:
+          entity_id: "{{ allowance }}"
+      - stop: Allowance ended
+  - variables:
+      seconds: >-
+        {% if rest_of_day | default(false) %}
+        {{ [(today_at('23:59:59') - now()).total_seconds() | int, 1] | max }}
+        {% else %}
+        {{ (minutes | default(15) | int) * 60 }}
+        {% endif %}
+  - action: timer.start
+    target:
+      entity_id: "{{ allowance }}"
+    data:
+      duration: "{{ seconds | int }}"
+  - action: media_player.turn_on
+    target:
+      entity_id: "{{ tv }}"
+    continue_on_error: true
+  - wait_template: "{{ states(tv) not in ['off', 'standby', 'unavailable', 'unknown'] }}"
+    timeout: "00:00:20"
+    continue_on_timeout: true
+  - delay: "00:00:03"
+  - repeat:
+      sequence:
+        - action: media_player.select_source
+          target:
+            entity_id: "{{ tv }}"
+          data:
+            source: "{{ hdmi }}"
+          continue_on_error: true
+        - delay: "00:00:08"
+      until:
+        - condition: template
+          value_template: "{{ state_attr(tv, 'app_id') == hdmi or repeat.index >= 3 }}"

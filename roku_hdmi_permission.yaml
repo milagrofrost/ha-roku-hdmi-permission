@@ -1,0 +1,156 @@
+blueprint:
+  name: "Roku TV: HDMI needs permission"
+  description: >-
+    Sends a Roku TV to its Home screen when it is on an HDMI input and no allowance timer
+    is running. Streaming apps are left alone. Optionally sends a Telegram message with
+    approval buttons when someone switches a running TV to HDMI.
+  domain: automation
+  homeassistant:
+    min_version: "2025.11.0"
+  input:
+    tv_player:
+      name: Roku TV
+      selector:
+        entity:
+          filter:
+            integration: roku
+            domain: media_player
+    tv_remote:
+      name: Roku remote (same TV)
+      selector:
+        entity:
+          filter:
+            integration: roku
+            domain: remote
+    allowance_timer:
+      name: Allowance timer
+      description: The same timer helper the grant script uses.
+      selector:
+        entity:
+          filter:
+            domain: timer
+    allow_script:
+      name: Grant script
+      description: 'A script made from the "Roku TV: grant HDMI time" blueprint.'
+      selector:
+        entity:
+          filter:
+            domain: script
+    telegram_bot:
+      name: Telegram bot (optional)
+      description: >-
+        Messages go to the bot's first allowed chat. Leave empty for no messages.
+      default: ""
+      selector:
+        config_entry:
+          integration: telegram_bot
+    approver_chat_id:
+      name: Only accept buttons from this chat ID (optional)
+      description: Leave empty to accept any chat your bot allows.
+      default: ""
+      selector:
+        text:
+    button_prefix:
+      name: Button prefix
+      description: Letters and numbers only. Use a different one for each TV.
+      default: tv
+      selector:
+        text:
+
+mode: parallel
+max: 10
+
+variables:
+  tv: !input tv_player
+  allowance: !input allowance_timer
+  bot: !input telegram_bot
+  approver: !input approver_chat_id
+  prefix: !input button_prefix
+
+triggers:
+  - trigger: state
+    entity_id: !input tv_player
+    id: tv
+  - trigger: state
+    entity_id: !input allowance_timer
+    from: active
+    to: idle
+    id: ended
+  - trigger: time_pattern
+    minutes: "/1"
+    id: check
+  - trigger: homeassistant
+    event: start
+    id: start
+  - trigger: event
+    event_type: telegram_callback
+    id: button
+
+actions:
+  - choose:
+      # An approval button was tapped
+      - conditions:
+          - condition: template
+            value_template: >-
+              {{ trigger.id == 'button'
+                 and (trigger.event.data.data | string).startswith('/' ~ prefix ~ '_')
+                 and (approver | string == ''
+                      or trigger.event.data.chat_id | string == approver | string) }}
+        sequence:
+          - variables:
+              choice: "{{ (trigger.event.data.data | string).split('_') | last }}"
+          - condition: template
+            value_template: "{{ choice in ['15', '30', '60', '120', 'day', 'stop'] }}"
+          - action: telegram_bot.answer_callback_query
+            continue_on_error: true
+            data:
+              config_entry_id: !input telegram_bot
+              callback_query_id: "{{ trigger.event.data.id }}"
+              message: Got it
+          - action: script.turn_on
+            target:
+              entity_id: !input allow_script
+            data:
+              variables:
+                stop: "{{ choice == 'stop' }}"
+                rest_of_day: "{{ choice == 'day' }}"
+                minutes: "{{ choice | int(15) }}"
+
+      # The TV is on HDMI without an allowance
+      - conditions:
+          - condition: template
+            value_template: >-
+              {{ trigger.id != 'button'
+                 and is_state(allowance, 'idle')
+                 and states(tv) not in ['off', 'standby', 'unavailable', 'unknown']
+                 and (state_attr(tv, 'app_id') or '').startswith('tvinput.hdmi') }}
+        sequence:
+          - variables:
+              input_name: "{{ state_attr(tv, 'source') or 'HDMI' }}"
+              # true only when a running TV was switched from something else to HDMI
+              switched: >-
+                {{ trigger.id == 'tv' and trigger.from_state is not none
+                   and trigger.from_state.state not in ['off', 'standby', 'unavailable', 'unknown']
+                   and not (trigger.from_state.attributes.app_id or '').startswith('tvinput.hdmi') }}
+          - action: remote.send_command
+            target:
+              entity_id: !input tv_remote
+            data:
+              command: home
+          - if:
+              - condition: template
+                value_template: "{{ switched and bot != '' }}"
+            then:
+              - action: telegram_bot.send_message
+                continue_on_error: true
+                data:
+                  config_entry_id: !input telegram_bot
+                  parse_mode: plain_text
+                  title: "{{ state_attr(tv, 'friendly_name') }} blocked"
+                  message: >-
+                    {{ now().strftime('%-I:%M %p') }}: someone switched to {{ input_name }}
+                    without permission. It was sent to the Home screen. Allow it?
+                  inline_keyboard:
+                    - "15 min:/{{ prefix }}_15, 30 min:/{{ prefix }}_30"
+                    - "1 hour:/{{ prefix }}_60, 2 hours:/{{ prefix }}_120"
+                    - "Rest of the day:/{{ prefix }}_day"
